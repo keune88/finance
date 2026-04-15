@@ -1,0 +1,335 @@
+import json
+import os
+import csv
+import urllib.request
+from datetime import datetime
+
+DATA_FILE = "depositos.json"
+API_COTACAO = "https://economia.awesomeapi.com.br/json/last/USD-BRL"
+
+# ─────────────────────────────────────────────
+#  Persistência
+# ─────────────────────────────────────────────
+
+def carregar_dados():
+    if os.path.exists(DATA_FILE):
+        with open(DATA_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return []
+
+def salvar_dados(depositos):
+    with open(DATA_FILE, "w", encoding="utf-8") as f:
+        json.dump(depositos, f, ensure_ascii=False, indent=2)
+
+# ─────────────────────────────────────────────
+#  API de cotação
+# ─────────────────────────────────────────────
+
+def buscar_cotacao_hoje():
+    """Retorna (bid, timestamp_str) da cotação atual via AwesomeAPI."""
+    try:
+        with urllib.request.urlopen(API_COTACAO, timeout=5) as resp:
+            data = json.loads(resp.read().decode())
+        info = data["USDBRL"]
+        bid  = round(float(info["bid"]), 4)
+        hora = info.get("create_date", "—")
+        return bid, hora
+    except Exception as e:
+        return None, str(e)
+
+# ─────────────────────────────────────────────
+#  Helpers de exibição
+# ─────────────────────────────────────────────
+
+def fmt_brl(v):   return f"R$ {v:>12,.2f}"
+def fmt_usd(v):   return f"US$ {v:>11,.4f}"
+def linha(c="-", n=74): print(c * n)
+
+def cabecalho():
+    print()
+    linha("=")
+    print("       💰  CONTROLE DE DEPÓSITOS  —  BRL / USD")
+    linha("=")
+
+def _parse_data(s):
+    return datetime.strptime(s, "%d/%m/%Y")
+
+def _pede_data(prompt, obrigatorio=True):
+    while True:
+        entrada = input(prompt).strip()
+        if not entrada and not obrigatorio:
+            return None
+        if not entrada and obrigatorio:
+            data = datetime.today().strftime("%d/%m/%Y")
+            return _parse_data(data)
+        try:
+            return _parse_data(entrada)
+        except ValueError:
+            print("    ⚠  Formato inválido. Use DD/MM/AAAA.")
+
+# ─────────────────────────────────────────────
+#  Funções principais
+# ─────────────────────────────────────────────
+
+def adicionar_deposito(depositos):
+    print("\n┌─ Novo Depósito ─────────────────────────────────────────────┐")
+
+    data_obj = _pede_data("│  Data (DD/MM/AAAA) [Enter = hoje]: ")
+    data = data_obj.strftime("%d/%m/%Y")
+
+    while True:
+        try:
+            v = input("│  Valor depositado (R$): ").strip().replace(",", ".")
+            valor_brl = float(v)
+            if valor_brl <= 0: raise ValueError
+            break
+        except ValueError:
+            print("│  ⚠  Digite um número positivo.")
+
+    while True:
+        try:
+            c = input("│  Cotação do dólar (R$/USD): ").strip().replace(",", ".")
+            cotacao = float(c)
+            if cotacao <= 0: raise ValueError
+            break
+        except ValueError:
+            print("│  ⚠  Digite um número positivo.")
+
+    descricao = input("│  Descrição (opcional): ").strip()
+    valor_usd = round(valor_brl / cotacao, 4)
+
+    deposito = {
+        "id": (max(d["id"] for d in depositos) + 1) if depositos else 1,
+        "data": data,
+        "descricao": descricao or "—",
+        "valor_brl": round(valor_brl, 2),
+        "cotacao_usd": round(cotacao, 4),
+        "valor_usd": valor_usd,
+    }
+    depositos.append(deposito)
+    salvar_dados(depositos)
+
+    print("├─────────────────────────────────────────────────────────────┤")
+    print(f"│  ✅  Depósito registrado!")
+    print(f"│      {fmt_brl(valor_brl)}  →  {fmt_usd(valor_usd)}")
+    print(f"│      Cotação utilizada: R$ {cotacao:.4f} / USD")
+    print("└─────────────────────────────────────────────────────────────┘")
+
+
+def _exibir_tabela(lista):
+    if not lista:
+        print("\n  📭  Nenhum depósito encontrado.")
+        return 0.0, 0.0
+
+    print()
+    linha()
+    print(f" {'#':>4}  {'Data':<12}  {'Descrição':<20}  {'Valor BRL':>14}  {'Cotação':>9}  {'Valor USD':>15}")
+    linha()
+
+    total_brl = total_usd = 0.0
+    for d in lista:
+        desc = (d["descricao"][:18] + "..") if len(d["descricao"]) > 20 else d["descricao"]
+        print(
+            f" {d['id']:>4}  {d['data']:<12}  {desc:<20}  "
+            f"{fmt_brl(d['valor_brl'])}  "
+            f"R${d['cotacao_usd']:>7.4f}  "
+            f"{fmt_usd(d['valor_usd'])}"
+        )
+        total_brl += d["valor_brl"]
+        total_usd += d["valor_usd"]
+
+    linha()
+    print(f" {'TOTAL':<40}  {fmt_brl(total_brl)}  {'':>9}  {fmt_usd(total_usd)}")
+    linha()
+    print(f"\n  📊  {len(lista)} depósito(s)  |  {fmt_brl(total_brl)} ≈ {fmt_usd(total_usd)}")
+    return total_brl, total_usd
+
+
+def listar_depositos(depositos):
+    _exibir_tabela(depositos)
+
+
+# ── NOVA FUNÇÃO 1 ─────────────────────────────
+def buscar_por_periodo(depositos):
+    if not depositos:
+        print("\n  📭  Nenhum depósito cadastrado.")
+        return
+
+    print("\n┌─ Busca por Período ──────────────────────────────────────────┐")
+    print("│  Deixe em branco para não limitar o intervalo.              │")
+
+    data_ini = _pede_data("│  Data inicial (DD/MM/AAAA) [Enter = sem limite]: ", obrigatorio=False)
+    data_fim = _pede_data("│  Data final   (DD/MM/AAAA) [Enter = sem limite]: ", obrigatorio=False)
+
+    filtrados = []
+    for d in depositos:
+        dt = _parse_data(d["data"])
+        if data_ini and dt < data_ini: continue
+        if data_fim and dt > data_fim: continue
+        filtrados.append(d)
+
+    ini_str = data_ini.strftime("%d/%m/%Y") if data_ini else "início"
+    fim_str = data_fim.strftime("%d/%m/%Y") if data_fim else "hoje"
+    print(f"│  Período: {ini_str}  →  {fim_str}")
+    print("└─────────────────────────────────────────────────────────────┘")
+
+    if not filtrados:
+        print(f"\n  🔍  Nenhum depósito encontrado nesse período.")
+        return
+
+    _exibir_tabela(filtrados)
+
+
+# ── NOVA FUNÇÃO 2 ─────────────────────────────
+def total_cotacao_hoje(depositos):
+    if not depositos:
+        print("\n  📭  Nenhum depósito cadastrado.")
+        return
+
+    print("\n  🌐  Buscando cotação atual do dólar...")
+    cotacao_hoje, info_hora = buscar_cotacao_hoje()
+
+    if cotacao_hoje is None:
+        print(f"\n  ❌  Não foi possível obter a cotação: {info_hora}")
+        print("  💡  Verifique sua conexão com a internet.")
+        cotacao_manual = input("  Digite a cotação manualmente (R$/USD) ou [Enter] para cancelar: ").strip().replace(",", ".")
+        if not cotacao_manual:
+            return
+        try:
+            cotacao_hoje = float(cotacao_manual)
+            info_hora = "manual"
+        except ValueError:
+            print("  ⚠  Valor inválido.")
+            return
+
+    # Usa o total acumulado em USD (cada depósito convertido na cotação do seu dia)
+    # e multiplica pela cotação de hoje → mostra quanto em BRL seria obtido na reconversão
+    IOF_TAXA   = 0.011  # 1,1% de IOF sobre reconversão de câmbio
+    total_usd_acumulado = sum(d["valor_usd"] for d in depositos)
+    total_brl_original  = sum(d["valor_brl"] for d in depositos)
+    total_brl_bruto     = total_usd_acumulado * cotacao_hoje
+    iof_valor           = total_brl_bruto * IOF_TAXA
+    total_brl_liquido   = total_brl_bruto - iof_valor
+
+    variacao     = total_brl_liquido - total_brl_original
+    variacao_pct = (variacao / total_brl_original * 100) if total_brl_original else 0
+
+    sinal     = "📈" if variacao >= 0 else "📉"
+    cor_sinal = "+" if variacao >= 0 else ""
+
+    print()
+    linha("─")
+    print(f"  💵  RECONVERSÃO PARA BRL PELA COTAÇÃO DO DIA")
+    linha("─")
+    print(f"  Cotação atual (AwesomeAPI)     : R$ {cotacao_hoje:.4f} / USD  [{info_hora}]")
+    linha("─")
+    print(f"  Total acumulado em USD         : {fmt_usd(total_usd_acumulado)}")
+    print(f"  × Cotação do dia               :          R$ {cotacao_hoje:.4f}")
+    print(f"  = Valor bruto em BRL           : {fmt_brl(total_brl_bruto)}")
+    print(f"  - IOF (1,1%)                   : {fmt_brl(-iof_valor)}")
+    linha("─")
+    print(f"  = Valor líquido em BRL         : {fmt_brl(total_brl_liquido)}")
+    linha("─")
+    print(f"  Total depositado em BRL        : {fmt_brl(total_brl_original)}")
+    print(f"  {sinal}  Variação em BRL            : {cor_sinal}R$ {variacao:,.2f}  ({cor_sinal}{variacao_pct:.2f}%)")
+    linha("─")
+    print(f"\n  📌  Se você reconvertesse seu saldo USD hoje, teria (líquido): {fmt_brl(total_brl_liquido)}")
+
+
+# ─────────────────────────────────────────────
+
+def remover_deposito(depositos):
+    listar_depositos(depositos)
+    if not depositos:
+        return
+    print()
+    while True:
+        try:
+            num = int(input("  Informe o # do depósito a remover (0 = cancelar): "))
+            if num == 0:
+                print("  ↩  Operação cancelada.")
+                return
+            idx = next((i for i, d in enumerate(depositos) if d["id"] == num), None)
+            if idx is not None:
+                dep = depositos.pop(idx)
+                salvar_dados(depositos)
+                print(f"\n  🗑  Depósito #{num} de {fmt_brl(dep['valor_brl'])} em {dep['data']} removido.")
+                return
+            else:
+                print(f"  ⚠  ID {num} não encontrado.")
+        except ValueError:
+            print("  ⚠  Digite um número válido.")
+
+
+def exportar_csv(depositos):
+    if not depositos:
+        print("\n  📭  Nenhum dado para exportar.")
+        return
+    nome = f"depositos_{datetime.today().strftime('%Y%m%d_%H%M%S')}.csv"
+    with open(nome, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["id","data","descricao","valor_brl","cotacao_usd","valor_usd"])
+        writer.writeheader()
+        writer.writerows(depositos)
+    print(f"\n  📄  Exportado para: {nome}")
+
+
+def resumo(depositos):
+    if not depositos:
+        print("\n  📭  Nenhum dado disponível.")
+        return
+    total_brl = sum(d["valor_brl"] for d in depositos)
+    total_usd = sum(d["valor_usd"] for d in depositos)
+    cotacao_media = sum(d["cotacao_usd"] for d in depositos) / len(depositos)
+    primeiro = min(depositos, key=lambda d: _parse_data(d["data"]))
+    ultimo   = max(depositos, key=lambda d: _parse_data(d["data"]))
+    print()
+    linha("─")
+    print("  📊  RESUMO DA CONTA")
+    linha("─")
+    print(f"  Nº de depósitos    : {len(depositos)}")
+    print(f"  Primeiro depósito  : {primeiro['data']}")
+    print(f"  Último depósito    : {ultimo['data']}")
+    print(f"  Total acumulado    : {fmt_brl(total_brl)}")
+    print(f"  Total em USD       : {fmt_usd(total_usd)}")
+    print(f"  Cotação média      : R$ {cotacao_media:.4f} / USD")
+    linha("─")
+
+# ─────────────────────────────────────────────
+#  Menu principal
+# ─────────────────────────────────────────────
+
+def menu():
+    depositos = carregar_dados()
+    while True:
+        cabecalho()
+        print()
+        print("  1  ➕  Adicionar depósito")
+        print("  2  📋  Listar todos os depósitos")
+        print("  3  📊  Resumo da conta")
+        print("  4  🔍  Buscar depósitos por período        ← NOVO")
+        print("  5  💵  Total convertido pela cotação hoje  ← NOVO")
+        print("  6  🗑  Remover depósito")
+        print("  7  📄  Exportar para CSV")
+        print("  0  🚪  Sair")
+        print()
+        linha()
+
+        opcao = input("  Escolha uma opção: ").strip()
+
+        if   opcao == "1": adicionar_deposito(depositos)
+        elif opcao == "2": listar_depositos(depositos)
+        elif opcao == "3": resumo(depositos)
+        elif opcao == "4": buscar_por_periodo(depositos)
+        elif opcao == "5": total_cotacao_hoje(depositos)
+        elif opcao == "6": remover_deposito(depositos)
+        elif opcao == "7": exportar_csv(depositos)
+        elif opcao == "0":
+            print("\n  👋  Até logo!\n")
+            break
+        else:
+            print("\n  ⚠  Opção inválida.")
+
+        input("\n  [Enter para continuar]")
+
+if __name__ == "__main__":
+    menu()
